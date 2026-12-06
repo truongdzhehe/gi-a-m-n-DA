@@ -1,0 +1,321 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import {
+  Activity, BarChart3, ChartNoAxesCombined, Check as CheckIcon, CheckCircle2, CircleAlert, Database,
+  Download, FileSpreadsheet, FlaskConical, GitPullRequest, LoaderCircle, Play, UploadCloud,
+} from "lucide-react";
+import { Eda, Kpi, Quality, ReplayTable } from "../components/results";
+import {
+  catalog, download, downloadZip, streamAgent,
+  type Artifact, type Catalog, type Check, type CheckName, type LogItem, type Mode, type RunResult, type Status,
+} from "../lib/agent";
+import { amount, count, fileSize } from "../lib/format";
+
+const skills = ["Chuẩn bị dữ liệu", "Khảo sát dữ liệu", "Tính KPI", "Chẩn đoán"];
+const gates = ["Lược đồ nguồn", "Đối soát và chống nhân dòng", "Kiểm toán KPI và thống kê", "Giới hạn nghiệp vụ"];
+const tabs = [
+  { label: "Chất lượng dữ liệu", Icon: Database, id: "quality" },
+  { label: "EDA & biểu đồ", Icon: BarChart3, id: "eda" },
+  { label: "KPI & chẩn đoán", Icon: Activity, id: "kpi" },
+  { label: "Kiểm thử trực tiếp", Icon: FlaskConical, id: "tests" },
+] as const;
+
+type Tab = (typeof tabs)[number]["id"];
+type Job = "run" | CheckName;
+
+function Mark({ status }: { status?: Status }) {
+  if (status === "RUNNING") return <LoaderCircle className="spin text-blue-600" size={15} aria-label="Đang chạy" />;
+  if (status === "PASS") return <CheckIcon className="text-emerald-700" size={15} aria-label="Pass" />;
+  if (status === "STOP") return <CircleAlert className="text-red-700" size={15} aria-label="Cảnh báo dừng" />;
+  return <span className="pending-dot" aria-label="Chờ" />;
+}
+
+function Log({ events, title = "Nhật ký thực thi" }: { events: LogItem[]; title?: string }) {
+  const list = useRef<HTMLOListElement>(null);
+  useEffect(() => {
+    if (list.current) list.current.scrollTop = list.current.scrollHeight;
+  }, [events]);
+  return <div className="log">
+    <p>{title}</p>
+    <ol ref={list} aria-label={title} role="log">
+      {events.length ? events.map((item, i) => {
+        const message = item.kind === "skill" ? `Skill ${item.skill}: ${item.name} · ${item.status}`
+          : item.kind === "gate" ? `Gate ${item.gate}: ${item.status}${item.message ? ` · ${item.message}` : ""}` : item.message;
+        return <li key={i}><time>{amount(item.elapsed_seconds ?? 0)}s</time><span>{message}</span></li>;
+      }) : <li className="text-slate-500">Log sẽ xuất hiện khi Agent chạy.</li>}
+    </ol>
+  </div>;
+}
+
+export default function WebAgent() {
+  const [info, setInfo] = useState<Catalog | null>(null);
+  const [service, setService] = useState<"checking" | "ready" | "offline">("checking");
+  const [mode, setMode] = useState<Mode>("standard");
+  const [file, setFile] = useState<File | null>(null);
+  const [active, setActive] = useState<Job | null>(null);
+  const [tab, setTab] = useState<Tab>("quality");
+  const [result, setResult] = useState<RunResult | null>(null);
+  const [downloads, setDownloads] = useState<Artifact[]>([]);
+  const [runEvents, setRunEvents] = useState<LogItem[]>([]);
+  const [testEvents, setTestEvents] = useState<LogItem[]>([]);
+  const [checks, setChecks] = useState<Partial<Record<CheckName, Check>>>({});
+  const [notice, setNotice] = useState("");
+  const [seconds, setSeconds] = useState(0);
+  const controller = useRef<AbortController | null>(null);
+  const busy = useRef(false);
+  const uploadMax = info?.upload_max_bytes ?? 4_200_000;
+
+  useEffect(() => {
+    const request = new AbortController();
+    catalog(request.signal).then((data) => { setInfo(data); setService("ready"); }).catch(() => {
+      if (!request.signal.aborted) setService("offline");
+    });
+    return () => { request.abort(); controller.current?.abort(); };
+  }, []);
+
+  useEffect(() => {
+    if (!active) return;
+    const start = performance.now();
+    const timer = window.setInterval(() => setSeconds((performance.now() - start) / 1000), 200);
+    return () => window.clearInterval(timer);
+  }, [active]);
+
+  function selectFile(incoming: File | undefined) {
+    if (!incoming) return;
+    if (!incoming.name.toLowerCase().endsWith(".csv") || incoming.size > uploadMax || incoming.size === 0) {
+      setNotice("Chọn một tệp CSV có dữ liệu, tối đa 4,2 MB.");
+      return;
+    }
+    setNotice("");
+    setFile(incoming);
+    const name = incoming.name.toLowerCase();
+    setMode((current) => name.includes("replay") ? "replay" : name === "source_b.csv" ? "replace-b"
+      : current === "standard" ? "replace-a" : current);
+  }
+
+  async function execute(job: Job) {
+    if (busy.current) return;
+    if (job === "run" && mode !== "standard" && !file) {
+      setNotice("Chọn tệp CSV trước khi bấm chạy.");
+      return;
+    }
+    busy.current = true;
+    const request = new AbortController();
+    controller.current = request;
+    setActive(job);
+    setNotice("");
+    setSeconds(0);
+    const setLog = job === "run" ? setRunEvents : setTestEvents;
+    setLog([]);
+    if (job !== "run") {
+      setChecks((previous) => ({ ...previous, [job]: undefined }));
+    }
+    let form: FormData | undefined;
+    if (job === "run") {
+      form = new FormData();
+      form.set("mode", mode);
+      if (mode !== "standard" && file) form.set("file", file, file.name);
+    }
+    const files: Artifact[] = [];
+    try {
+      await streamAgent(job === "run" ? "/api/run" : `/api/checks/${job}`, (event) => {
+        if (event.kind === "artifact") files.push(event);
+        else if (event.kind === "result") {
+          setResult(event);
+          setDownloads(files.slice());
+          setService("ready");
+        } else if (event.kind === "check") {
+          setChecks((previous) => ({ ...previous, [event.check]: event }));
+          setService("ready");
+        } else {
+          setLog((previous) => [...previous, event]);
+          if (event.kind === "error") setNotice(event.message);
+        }
+      }, request.signal, form);
+    } catch (error) {
+      if (!request.signal.aborted) setNotice(error instanceof Error ? error.message : "Không thể kết nối với Agent.");
+    } finally {
+      busy.current = false;
+      if (!request.signal.aborted) setActive(null);
+    }
+  }
+
+  let stopped = false;
+  const skillStates = new Map<number, { status: Status; seconds?: number }>();
+  const gateStates = new Map<number, Status>();
+  for (const event of runEvents) {
+    if (event.kind === "skill") skillStates.set(event.skill, { status: event.status, seconds: event.seconds });
+    if (event.kind === "gate") {
+      gateStates.set(event.gate, event.status);
+      if (event.status === "STOP") stopped = true;
+    }
+    if (event.kind === "error") stopped = true;
+  }
+  if (stopped) {
+    for (const [id, state] of skillStates) {
+      if (state.status === "RUNNING") skillStates.set(id, { status: "STOP" });
+    }
+  }
+  const apiStatus = service === "ready" ? "API sẵn sàng" : service === "offline" ? "API chưa kết nối" : "Đang kết nối API";
+  const resultStatus = active === "run" ? "Đang chạy" : stopped ? "Lượt gần nhất dừng" : result ? "Hoàn tất" : "Chờ chạy";
+  const replayCheck = checks.replay?.check === "replay" ? checks.replay : undefined;
+  const missingCheck = checks["missing-column"]?.check === "missing-column" ? checks["missing-column"] : undefined;
+
+  return <>
+    <header className="site-header">
+      <div className="mx-auto flex max-w-[1450px] items-center justify-between gap-4 px-5 py-3 md:px-8">
+        <div className="flex items-center gap-3">
+          <div className="brand-icon"><ChartNoAxesCombined size={22} strokeWidth={2.2} aria-hidden /></div>
+          <div><p className="text-sm font-bold tracking-tight text-white">Tươi Mỗi Ngày</p>
+            <p className="text-xs text-blue-200">Data Analytics Agent</p></div>
+        </div>
+        <span className={`api-state ${service}`}><i aria-hidden />{apiStatus}</span>
+      </div>
+    </header>
+    <main className="mx-auto max-w-[1450px] px-5 pb-14 md:px-8">
+      <div className="page-intro">
+        <p className="text-sm font-semibold text-blue-700">DA301 · Đề 07</p>
+        <h1>Hiệu quả bán hàng và rủi ro hạn sử dụng</h1>
+        <p>Chạy dữ liệu lịch sử qua 4 Skill Python, theo dõi các chốt kiểm tra và xem kết quả theo phiên.</p>
+      </div>
+
+      {notice && <div className="notice mb-5" role="alert"><CircleAlert size={19} aria-hidden /><span>{notice}</span></div>}
+
+      <div className="workflow-grid">
+        <section className="panel">
+          <div className="flex items-start gap-3">
+            <span className="section-icon"><Database size={18} aria-hidden /></span>
+            <div><h2>Nguồn dữ liệu</h2><p className="section-intro mb-0">Bộ đề chuẩn hoặc một tệp CSV cho phiên kiểm tra.</p></div>
+          </div>
+          <fieldset className="mt-5 grid gap-2 sm:grid-cols-2" disabled={!!active}>
+            <legend className="sr-only">Chọn nguồn dữ liệu</legend>
+            <label className={`source-option ${mode === "standard" ? "selected" : ""}`}>
+              <input type="radio" name="source" checked={mode === "standard"} onChange={() => setMode("standard")} />
+              <div><b>Bộ chuẩn Đề 07</b><small>{count(info?.datasets[0]?.history_rows ?? 48480)} dòng · 2025</small></div>
+            </label>
+            <label className={`source-option ${mode !== "standard" ? "selected" : ""}`}>
+              <input type="radio" name="source" checked={mode !== "standard"} onChange={() => setMode("replace-a")} />
+              <div><b>Tải lên CSV</b><small>Thay một nguồn hoặc thử replay</small></div>
+            </label>
+          </fieldset>
+          {mode !== "standard" && <div className="mt-4 space-y-3">
+            <label className="block text-[13px] font-semibold" htmlFor="upload-mode">Dùng CSV cho</label>
+            <select id="upload-mode" value={mode} disabled={!!active} onChange={(e) => setMode(e.target.value as Mode)}>
+              <option value="replace-a">Thay source_A.csv · cột chuẩn</option>
+              <option value="replace-b">Thay source_B.csv · cột src_</option>
+              <option value="replay">Replay · cột chuẩn, trạng thái riêng</option>
+            </select>
+            <label className="dropzone"
+              onDragOver={(event) => event.preventDefault()}
+              onDrop={(event) => { event.preventDefault(); if (!active) selectFile(event.dataTransfer.files[0]); }}>
+              <UploadCloud size={19} aria-hidden />
+              <span>{file ? `${file.name} · ${fileSize(file.size)}` : "Chọn hoặc thả một tệp CSV (tối đa 4,2 MB)"}</span>
+              <input aria-label="Chọn tệp CSV" type="file" accept=".csv,text/csv" disabled={!!active}
+                onChange={(e) => selectFile(e.target.files?.[0])} />
+            </label>
+          </div>}
+          <div className="mt-5 flex flex-wrap items-center gap-3">
+            <button className="primary" type="button" disabled={!!active} onClick={() => execute("run")}>
+              {active === "run" ? <LoaderCircle size={17} className="spin" aria-hidden /> : <Play size={17} fill="currentColor" aria-hidden />}
+              Chạy Agent (4 Skills)
+            </button>
+            {active === "run" && <time className="text-sm tabular-nums text-slate-500">{amount(seconds)} giây</time>}
+          </div>
+        </section>
+
+        <section className="panel" aria-label="Tiến trình phiên chạy">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3"><span className="section-icon"><GitPullRequest size={18} aria-hidden /></span><h2>Tiến trình Agent</h2></div>
+            <span className={`run-state ${stopped ? "stopped" : result && active !== "run" ? "done" : ""}`}>{resultStatus}</span>
+          </div>
+          <div className="execution-grid">
+            <div><h3>4 Skills</h3><ol>
+              {skills.map((name, i) => {
+                const state = skillStates.get(i + 1);
+                return <li key={name}><Mark status={state?.status} /><span>{name}</span>{state?.seconds !== undefined && <time>{amount(state.seconds)}s</time>}</li>;
+              })}
+            </ol></div>
+            <div><h3>Chốt kiểm tra</h3><ol>
+              {gates.map((name, i) => {
+                const state = gateStates.get(i + 1);
+                return <li key={name}><Mark status={state} /><span>{name}</span>{state && <small className={state === "STOP" ? "text-red-700" : "text-emerald-700"}>{state === "STOP" ? "Dừng" : "Pass"}</small>}</li>;
+              })}
+            </ol></div>
+          </div>
+          <Log events={runEvents} />
+        </section>
+      </div>
+
+      <section className="workspace mt-5" aria-label="Kết quả và kiểm thử">
+        <div role="tablist" aria-label="Nội dung Agent" className="tabs">
+          {tabs.map(({ label, Icon, id }, index) => <button key={id} id={`tab-${id}`} role="tab" type="button"
+            aria-controls={`panel-${id}`} aria-selected={tab === id} tabIndex={tab === id ? 0 : -1}
+            onKeyDown={(event) => {
+              if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+              event.preventDefault();
+              const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1
+                : (index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+              setTab(tabs[next].id);
+              document.getElementById(`tab-${tabs[next].id}`)?.focus();
+            }}
+            onClick={() => setTab(id)}><Icon size={17} aria-hidden />{label}</button>)}
+        </div>
+        <div id={`panel-${tab}`} role="tabpanel" aria-labelledby={`tab-${tab}`} className="workspace-body" tabIndex={0}>
+          {tab === "tests" ? <div className="space-y-5">
+            <section><h2>Kiểm thử trên bộ chuẩn</h2>
+              <p className="section-intro">Mỗi ca chạy trên bản sao nguồn và kết quả riêng.</p>
+              <div className="grid gap-3 md:grid-cols-2">
+                <div className="test-panel"><h3>Replay hai lượt</h3>
+                  <p>Kiểm tra bộ khóa và doanh thu sau khi nạp lại cùng lô.</p>
+                  <button className="secondary" type="button" disabled={!!active} onClick={() => execute("replay")}>
+                    {active === "replay" ? <LoaderCircle size={17} className="spin" aria-hidden /> : <Play size={16} aria-hidden />}Chạy test replay
+                  </button>
+                  {replayCheck && <div className="fact mt-3"><CheckCircle2 size={17} aria-hidden />PASS · {count(replayCheck.second.unique)} khóa duy nhất</div>}
+                </div>
+                <div className="test-panel"><h3>CSV thiếu cột</h3>
+                  <p>Bỏ cột unit_price và so sánh SHA-256 của các tệp hợp lệ.</p>
+                  <button className="secondary" type="button" disabled={!!active} onClick={() => execute("missing-column")}>
+                    {active === "missing-column" ? <LoaderCircle size={17} className="spin" aria-hidden /> : <Play size={16} aria-hidden />}Chạy test thiếu cột
+                  </button>
+                  {missingCheck && <div className="fact mt-3"><CheckCircle2 size={17} aria-hidden />PASS · Gate 1 dừng, {missingCheck.unchanged_files} tệp khớp SHA-256</div>}
+                </div>
+              </div>
+            </section>
+            {replayCheck && <ReplayTable evidence={replayCheck} />}
+            {missingCheck && <p className="text-sm text-slate-600">{missingCheck.message}</p>}
+            <Log events={testEvents} title="Nhật ký kiểm thử trực tiếp" />
+          </div> : !result ? <div className="empty">
+            <span className="section-icon"><FileSpreadsheet size={22} aria-hidden /></span>
+            <h2>{active === "run" ? "Đang xử lý dữ liệu" : "Chưa có kết quả phân tích"}</h2>
+            <p>{active === "run" ? "Xem tiến trình và các chốt kiểm tra phía trên." : "Chọn nguồn và bấm Chạy Agent để xem bảng kết quả."}</p>
+          </div> : <>
+            <p className="mb-4 text-xs text-slate-500">Phiên {result.run_id} · {result.input_label} · {amount(result.elapsed_seconds)} giây</p>
+            {tab === "quality" && <Quality run={result} />}
+            {tab === "eda" && <Eda run={result} />}
+            {tab === "kpi" && <Kpi run={result} />}
+          </>}
+        </div>
+      </section>
+
+      {result && <section className="panel mt-5" aria-labelledby="downloads">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <span className="section-icon"><Download size={19} aria-hidden /></span>
+            <div><h2 id="downloads">Tải kết quả phiên {result.run_id}</h2><p className="section-intro mb-0">CSV, báo cáo Markdown, biểu đồ và bằng chứng JSON.</p></div>
+          </div>
+          <button type="button" className="secondary" onClick={() => {
+            try { downloadZip(result.run_id, downloads); } catch { setNotice("Không tạo được gói kết quả của phiên này."); }
+          }}><Download size={15} aria-hidden />Tải gói kết quả ZIP</button>
+        </div>
+        <ul className="downloads mt-4">
+          {downloads.filter((artifact) => artifact.directory !== "charts").map((artifact) => <li key={artifact.name}><button type="button" className="secondary"
+            aria-label={`Tải ${artifact.name}`}
+            onClick={() => { try { download(artifact); } catch { setNotice("Không giải nén được tệp kết quả của phiên này."); } }}>
+            <Download size={15} aria-hidden />{artifact.name}<small>{fileSize(artifact.bytes)}</small>
+          </button></li>)}
+        </ul>
+      </section>}
+    </main>
+  </>;
+}

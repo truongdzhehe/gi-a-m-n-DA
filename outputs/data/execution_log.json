@@ -1,0 +1,100 @@
+[
+  {
+    "kind": "skill",
+    "elapsed_seconds": 0.0,
+    "skill": 1,
+    "name": "Chuẩn bị dữ liệu",
+    "status": "RUNNING"
+  },
+  {
+    "kind": "log",
+    "elapsed_seconds": 2.974,
+    "message": "48480 = 45120 + 2880 + 480. Δ doanh thu nối = 0 VNĐ."
+  },
+  {
+    "kind": "skill",
+    "elapsed_seconds": 2.974,
+    "skill": 1,
+    "name": "Chuẩn bị dữ liệu",
+    "status": "PASS",
+    "seconds": 2.974
+  },
+  {
+    "kind": "gate",
+    "elapsed_seconds": 2.974,
+    "gate": 1,
+    "status": "PASS"
+  },
+  {
+    "kind": "gate",
+    "elapsed_seconds": 2.974,
+    "gate": 2,
+    "status": "PASS"
+  },
+  {
+    "kind": "skill",
+    "elapsed_seconds": 2.974,
+    "skill": 2,
+    "name": "EDA",
+    "status": "RUNNING"
+  },
+  {
+    "kind": "skill",
+    "elapsed_seconds": 4.503,
+    "skill": 2,
+    "name": "EDA",
+    "status": "PASS",
+    "seconds": 1.529
+  },
+  {
+    "kind": "skill",
+    "elapsed_seconds": 4.503,
+    "skill": 3,
+    "name": "KPI",
+    "status": "RUNNING"
+  },
+  {
+    "kind": "log",
+    "elapsed_seconds": 5.03,
+    "message": "Gate 3 | 18/18 exact | edge cases=0",
+    "sensitivity": {
+      "full_delta": "-250567638",
+      "sensitivity_delta": "-242557410"
+    }
+  },
+  {
+    "kind": "skill",
+    "elapsed_seconds": 5.03,
+    "skill": 3,
+    "name": "KPI",
+    "status": "PASS",
+    "seconds": 0.527
+  },
+  {
+    "kind": "gate",
+    "elapsed_seconds": 5.03,
+    "gate": 3,
+    "status": "PASS"
+  },
+  {
+    "kind": "skill",
+    "elapsed_seconds": 5.03,
+    "skill": 4,
+    "name": "Chẩn đoán",
+    "status": "RUNNING"
+  },
+  {
+    "kind": "skill",
+    "elapsed_seconds": 5.476,
+    "skill": 4,
+    "name": "Chẩn đoán",
+    "status": "PASS",
+    "seconds": 0.447
+  },
+  {
+    "kind": "gate",
+    "elapsed_seconds": 5.476,
+    "gate": 4,
+    "status": "PASS"
+  }
+]
